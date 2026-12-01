@@ -401,3 +401,11 @@ TEXTURAS DA CASA E DOS MOVEIS (versao 46, estilo minimalista: texturas suaves e 
          com a distancia e fica abafado atras de paredes. Vale tambem para portas empurradas por outros jogadores.
        * Folhas fechadas (ou paradas bem na vertical/horizontal) tambem barram objetos empurraveis e os ratinhos.
        * O estado das portas e local de cada jogador (nao e sincronizado no online).
+
+   - Versao 1.1.51 (so mudou o public/index.html):
+       * Objeto na boca acompanha a cabeca: quando o gatinho vira a cabeca para olhar algo, o brinquedo fica na frente do focinho e gira junto (tambem para os outros jogadores).
+       * Giro lateral da cabeca reduzido pela metade (LOOK_YAW_K = 0,5), para objetos e para o olhar ocioso.
+       * Olhar para jogadores: o gatinho tambem olha para o outro gatinho mais proximo (ate 1,2 m; LOOK_RP) e o olhar e sincronizado no online (campos ly/lp da presenca).
+       * Patada nova: antecipacao curta (SWAT_BACK), golpe rapido com o tronco avancando e retorno suave; duracao 0,4 s (SWAT_DUR); o acerto ocorre no ponto mais esticado (SWAT_HIT).
+       * Pulo: as pernas ficam abertas no ar (sem recolher no topo) e so mudam para o pouso perto do chao (LAND_T0/LAND_T1, pelo tempo ate tocar o chao).
+         Patas da frente mais relaxadas (cotovelo levemente dobrado) e sem acompanhar toda a inclinacao da coluna.
