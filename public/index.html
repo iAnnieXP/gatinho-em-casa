@@ -5853,7 +5853,7 @@ var DEFS = {
       var pf = pm(Sx(.014), fin, s * .032, .02, .02); pf.scale.set(.25, .7, 1.4); pf.rotation.z = s * .5; g.add(pf);   /* nadadeira lateral */
       g.add(pm(Sp(.0105), wh, s * .026, .04, .075)); g.add(pm(Sp(.0058), blk, s * .0305, .0405, .0785));   /* olho */
     }); } },
-  varinha: { r: .15, h: .05, bounce: .15, coff: -.04, cdy: .042, build: function (g, c) {
+  varinha: { r: .15, h: .05, bounce: .15, coff: -.07, cdy: .042, build: function (g, c) {
     var tx = toyTex('wand', 128, 128, function (x, w, h) {   /* cabo listrado em espiral (listras largas) */
       var i; x.fillStyle = '#8a5a38'; x.fillRect(0, 0, w, h); x.lineWidth = 22; x.strokeStyle = '#d9b38a';
       for (i = -h; i < w + h; i += 64) { x.beginPath(); x.moveTo(i, 0); x.lineTo(i + h, h); x.stroke(); }
@@ -7414,6 +7414,17 @@ function updateProps(dt) {
   }
 }
 
+var SWAT_BACK = 0.12, SWAT_WIND_B = 0.45, SWAT_DUR = 0.4, SWAT_HIT = 0.45, _swo = { a: 0, b: 0, l: 0 };   /* duração da patada (s) · ponto do golpe (fração da animação em que a pata acerta) */
+function _sst(x) { x = x < 0 ? 0 : x > 1 ? 1 : x; return x * x * (3 - 2 * x); }
+/* pose da pata da frente na patada, u = 0…1: 1) recua e dobra a pata (antecipação) · 2) golpe rápido e esticado, corpo avança · 3) recolhe levantando a pata e volta suave
+   devolve a = balanço do ombro (+ à frente) · b = dobra do cotovelo · l = inclinação do tronco (+ nariz para baixo) */
+function swatPose(u) {
+  var a, b, l;
+  if (u < 0.25) { var e = _sst(u / 0.25); a = -SWAT_BACK * e; b = SWAT_WIND_B * e; l = -0.05 * e; }
+  else if (u < SWAT_HIT) { var f = (u - 0.25) / (SWAT_HIT - 0.25); f = 1 - (1 - f) * (1 - f) * (1 - f); a = -SWAT_BACK + (1.6 + SWAT_BACK) * f; b = SWAT_WIND_B - (SWAT_WIND_B - 0.05) * f; l = -0.05 + 0.25 * f; }
+  else { var g = _sst((u - SWAT_HIT) / (1 - SWAT_HIT)); a = 1.6 * (1 - g); b = 0.05 * (1 - g) + 0.38 * Math.sin(Math.PI * g) * (1 - g * 0.4); l = 0.2 * (1 - g); }
+  _swo.a = a; _swo.b = b; _swo.l = l; return _swo;
+}
 var swatSeq = 0;   /* conta as patadas: vai na presenca para os outros jogadores verem o movimento */
 /* somzinho fofo da patada: dois "pi-pi!" de bolinha subindo (sino agudinho) + um sopro bem leve do movimento da patinha */
 function swatSnd(vol, pan, muff) {   /* sem argumentos = a sua patada (volume cheio); com argumentos = patada de outro jogador (mais baixa e longe, com pan e abafada atras de paredes) */
@@ -7511,12 +7522,12 @@ window.doorAudio = function (d, prev, dt, MAXA) {
   if (pa > 0 && aa === 0) { d.sndT = now; doorThunk('close', Math.min(1, strong / 2), vol, d); }   /* encaixou fechada */
   else if (pa < MAXA - 1e-6 && aa >= MAXA - 1e-6) { d.sndT = now; doorThunk('open', Math.min(1, strong / 2), vol, d); }   /* chegou toda aberta */
 };
-function swat() { if (!started || swatT > 0) return; if (sleeping) wake(); swatT = 0.32; swatHit = false; swatSeq++; if (mp) mp.lastP = 0; try { swatSnd(); } catch (e) {} }   /* mp.lastP = 0: envia a presenca ja no proximo quadro */
+function swat() { if (!started || swatT > 0) return; if (sleeping) wake(); swatT = SWAT_DUR; swatHit = false; swatSeq++; if (mp) mp.lastP = 0; try { swatSnd(); } catch (e) {} }   /* mp.lastP = 0: envia a presenca ja no proximo quadro */
 var SWAT_REACH = 0.25, SWAT_FLOWER = 0.55;   /* quanto a patada alcanca alem do gatinho (objetos) e a distancia maxima nas flores */
 function updateSwat(dt) {
   if (swatT <= 0) return;
   swatT -= dt;
-  if (swatHit || swatT >= 0.2) return;
+  if (swatHit || swatT >= SWAT_DUR * (1 - SWAT_HIT)) return;   /* o golpe acerta quando a pata chega ao ponto mais esticado */
   swatHit = true;
   var fx = Math.sin(cat.rot), fz = Math.cos(cat.rot), hit = 0;
   tagSwat(fx, fz);
@@ -7736,13 +7747,21 @@ function updateEat(dt) {
   while (eatSnd < 3 && pr >= 0.2 + eatSnd * 0.27) { if (eatKind) lap(); else crunch(); eatSnd++; }
 }
 /* pegar / soltar brinquedo com a boca (mesmo botão: G, botão "Grab/Drop" na tela, Y no controle) */
+var MOUTH_DY = -0.022, MOUTH_Z = 0.225, _mp = new THREE.Vector3();
 function carryPos(p) {
-  var off = 0.23 + Math.min(p.r, 0.09) * 0.7 + (p.d.coff || 0);   /* centro do brinquedo na altura e na frente da boca */
+  var rr = Math.min(p.r, 0.09), off = Math.max(0.23 + rr * 0.7, catModel ? MOUTH_Z + rr * 0.95 : 0) + (p.d.coff || 0);   /* modelo novo: o objeto fica na frente do focinho (MOUTH_Z = ponta do nariz), sem entrar na cara */   /* centro do brinquedo na altura e na frente da boca */
   p.x = cat.x + Math.sin(cat.rot) * off; p.z = cat.z + Math.cos(cat.rot) * off; p.y = cat.y + 0.2 - p.h * 0.5 + (p.d.cdy || 0);
   p.x += mouthD.x; p.y += mouthD.y; p.z += mouthD.z;
+  if (catModel && bones.Mouth) {   /* modelo novo: a altura vem do osso da boca (Chin_Tip) no mundo, o centro do objeto fica na linha da boca; MOUTH_DY ajusta (+ sobe · − desce) */
+    bones.Mouth.getWorldPosition(_mp); p.y = _mp.y + MOUTH_DY - rr * 0.5 - p.h * 0.5 + (p.d.cdy || 0);
+  }
+  if (catModel && bones.Mouth && mouthRest && mouthLive) {   /* a cabeça virou (olhando um item): o objeto fica na frente do FOCINHO, não na frente do corpo */
+    var sc = catGroup.scale.x, pz = off - mouthRest.z * sc, px = -mouthRest.x * sc, hyw = cat.rot + headYawD, sh = Math.sin(hyw), ch = Math.cos(hyw);
+    p.x = _mp.x + sh * pz + ch * px; p.z = _mp.z + ch * pz - sh * px;
+  }
   sweepProp(p, cat.x, cat.z);   /* se a boca está encostada na parede/cerca, o objeto fica na face dela em vez de entrar */   /* mouthD: quanto a boca (osso Mouth) saiu da posição de repouso por causa da animação (balanço ao andar, pescoço, respiração) */
   p.vx = p.vy = p.vz = 0; p.air = false; p.lay = false;
-  p.g.rotation.x = 0; p.g.rotation.z = 0; if (!p.d.round) p.g.rotation.y = cat.rot + (p.d.cyaw || 0);   /* cyaw: gira o objeto para o eixo comprido apontar à frente */
+  p.g.rotation.x = 0; p.g.rotation.z = 0; if (!p.d.round) p.g.rotation.y = cat.rot + headYawD + (p.d.cyaw || 0);   /* cyaw: gira o objeto para o eixo comprido apontar à frente */
 }
 /* ---------- dicas de interação: mostram em cima do objeto a tecla (ou botão) e a ação ---------- */
 var inMode = 'key', IPR = {}, _pv = new THREE.Vector3();   /* inMode: key · pad (controle) · touch */
@@ -7848,7 +7867,7 @@ function toggleGrab() {
     if (d < bd) { bd = d; best = p; }
   }
   if (!best) { say('No toy or fruit within reach', 1500); return; }
-  held = best; best.carried = true; mouthD.set(0, 0, 0); carryPos(best);
+  held = best; best.carried = true; mouthD.set(0, 0, 0); headYawD = 0; mouthLive = false; carryPos(best);
   grabLabel(); grabSnd(); say(pick(['Got it! 🐾', 'Mine!', 'Nom nom 😺']), 1200); mpPropNow(best);
 }
 function arrumar(rem) {
@@ -7966,6 +7985,14 @@ function pollPad(dt) {
 
 /* ---------- novo modelo do gato (glTF embutido) ---------- */
 var catBuf = null, catModel = null, bones = {}, Zax = new THREE.Vector3(0, 0, 1), Yax = new THREE.Vector3(0, 1, 0), _qa = new THREE.Quaternion(), _eu = new THREE.Euler();
+var headYawD = 0, headRestYaw = 0, mouthLive = false, _hv = new THREE.Vector3(), _hv2 = new THREE.Vector3();   /* headYawD: quanto a cabeça girou (yaw, rad) em relação ao corpo · headRestYaw: yaw da cabeça em repouso · mouthLive: o objeto já segue o osso da boca */
+function headYawNow() {   /* yaw da cabeça no espaço do corpo: direção horizontal do osso Head até a ponta do queixo (null se a cabeça aponta para baixo/cima demais) */
+  if (!bones.Head || !bones.Mouth) return null;
+  bones.Head.getWorldPosition(_hv); bones.Mouth.getWorldPosition(_hv2);
+  catGroup.worldToLocal(_hv); catGroup.worldToLocal(_hv2);
+  var hx = _hv2.x - _hv.x, hz = _hv2.z - _hv.z;
+  return Math.hypot(hx, hz) > 1e-3 ? Math.atan2(hx, hz) : null;
+}
 var mouthRest = null, mouthD = new THREE.Vector3(), mouthOpen = 0, _mv = new THREE.Vector3(), _mv2 = new THREE.Vector3();   /* boca: posição de repouso (no espaço do catGroup), deslocamento atual (no mundo) e abertura suave (0 fechada · 1 aberta com objeto) */
 var LEG = [   /* modelo novo: s = ombro/quadril (balanço) · e = cotovelo/joelho · f = pulso/tornozelo · side: +1 esquerda (+X do modelo) / -1 direita */
   { s: 'Front_Leg_Upper_L', e: 'Front_Leg_Lower_L', f: 'Front_Leg_Ankle_L', ph: 0, front: 1, side: 1, a: 0, b: 0 },
@@ -7984,7 +8011,7 @@ var LEG = [   /* modelo novo: s = ombro/quadril (balanço) · e = cotovelo/joelh
       prepCatModel(m, bones);
       m.scale.setScalar(2.0);
       catGroup.add(m); inner.visible = false; catModel = m;
-      if (bones.Mouth) { catGroup.updateMatrixWorld(true); mouthRest = catGroup.worldToLocal(bones.Mouth.getWorldPosition(new THREE.Vector3())); }
+      if (bones.Mouth) { catGroup.updateMatrixWorld(true); mouthRest = catGroup.worldToLocal(bones.Mouth.getWorldPosition(new THREE.Vector3())); var hy0 = headYawNow(); if (hy0 !== null) headRestYaw = hy0; }
     }, function () { /* mantém o gato antigo */ });
   } catch (e) { /* mantém o gato antigo */ }
 })();
@@ -8020,7 +8047,56 @@ function cpose(bn, name, rx, ry, rz) {
   b.quaternion.copy(_cp).conjugate().multiply(_cq).multiply(_cp).multiply(b.userData.rq);
 }
 var SLP = { f: [1.3, -2.3, 0.2, 0.35], h: [-1.2, 2.2, 0, 0.35] };   /* pose deitada de cada perna: [ombro rx, cotovelo rx, pulso rx, abertura rz] */
-var tailJ = 0;
+var tailJ = 0, mvK = 0, gaitG = 0;
+var LAND_T0 = 0.16, LAND_T1 = 0.04, catSupport = 0;   /* as patas só começam a voltar quando faltam LAND_T0 s para o chão e estão prontas com LAND_T1 s */
+var jvMax = 3, jpush = 0, jU = 0, airT = 0, jpVy = 0, landT = 0, landA = 0, tailFlick = 0, tfIn = 4;   /* pulo: jU = subindo(+)/descendo(−) suave · airT = tempo no ar · landT/landA = amortecimento do pouso */
+var lookT = 1, lookY = 0, lookP = 0, lookCY = 0, lookCP = 0;   /* ocioso: para onde a cabeça olha (alvo e atual) */
+var EAR_TW = 0.1, eIn = 2.5, eT = 0, eSide = 0;   /* EAR_TW: quanto a orelha mexe (rad); valores altos distorcem a malha */   /* ocioso: orelha mexendo */
+var LOOK_RP = 1.2, LOOK_R = 0.7, lkP = null, lkT = 0, lkOut = { y: 0, p: 0 };   /* olhar para objetos: LOOK_R = distância máxima (m) · lkP = objeto atual */
+/* objeto mais próximo que dá para pegar ou derrubar (qualquer objeto solto da casa): devolve para onde virar a cabeça (yaw/pitch relativos ao corpo) ou null */
+function findLookTarget(dt) {
+  lkT -= dt;
+  if (lkT <= 0) {
+    lkT = 0.12;
+    var best = null, bd = 1e9, cd = 1e9, i, q, dx, dz, d, rel;
+    var cands = props;   /* objetos soltos + os outros jogadores da sala (alvo "rem": acompanha a posição suave do gato dele) */
+    if (mp && mp.remotes) {
+      cands = props.slice();
+      for (var rid in mp.remotes) { var rr = mp.remotes[rid]; if (!rr.root) continue; var rp = rr.root.position, ro = rr.lkO || (rr.lkO = { rem: rid, h: 0.56, x: 0, y: 0, z: 0 }); ro.x = rp.x; ro.y = rp.y; ro.z = rp.z; cands.push(ro); }
+    }
+    for (i = 0; i < cands.length; i++) {
+      q = cands[i];
+      if (q.broken || q.carried || q.rc || q === held || (q.g && !q.g.visible)) continue;
+      dx = q.x - cat.x; dz = q.z - cat.z; d = Math.hypot(dx, dz);
+      if (d > (q.rem ? LOOK_RP : LOOK_R) || d < 0.12 || Math.abs(q.y - cat.y) > 1.3) continue;
+      rel = Math.atan2(dx, dz) - cat.rot; rel = Math.atan2(Math.sin(rel), Math.cos(rel));
+      if (Math.abs(rel) > 2.2) continue;   /* quase atrás do corpo: a cabeça não alcança */
+      if (typeof wallBetween === 'function' && wallBetween(cat.x, cat.z, q.x, q.z)) continue;   /* parede no meio: não vê */
+      if (q === lkP) cd = d;
+      if (d < bd) { bd = d; best = q; }
+    }
+    if (lkP && best !== lkP && cd < 1e9 && cd < bd * 1.25) best = lkP;   /* histerese: só troca de alvo se o novo for bem mais perto (evita a cabeça vibrar) */
+    lkP = best;
+  }
+  var t = lkP;
+  if (t && t.rem) {   /* jogador: segue a posição atual dele; sumiu da sala = solta o alvo */
+    var rm = mp && mp.remotes[t.rem];
+    if (!rm || !rm.root) { lkP = null; return null; }
+    t.x = rm.root.position.x; t.y = rm.root.position.y; t.z = rm.root.position.z;
+  }
+  if (!t || t.broken || t.carried || t.rc || t === held) return null;
+  var ddx = t.x - cat.x, ddz = t.z - cat.z, dd = Math.hypot(ddx, ddz), r = Math.atan2(ddx, ddz) - cat.rot;
+  r = Math.atan2(Math.sin(r), Math.cos(r));
+  lkOut.y = Math.max(-1.0, Math.min(1.0, r));
+  lkOut.p = Math.max(-0.4, Math.min(0.45, Math.atan2(cat.y + 0.28 - (t.y + t.h * 0.5), Math.max(dd, 0.2))));
+  return lkOut;
+}
+var LOOK_YAW_K = 0.5;   /* fração do giro lateral da cabeça (1 = completo · 0,5 = metade); vale para olhar objetos e para o olhar ocioso */
+var LOOKW = { Spine_3: 0.15, Spine_4: 0.25, Head: 0.6 };   /* como o olhar se divide entre pescoço e cabeça */
+var SWL = { Spine_2: 0.15, Spine_2001: 0.2, Spine_3: 0.25, Spine_4: 0.2, Head: 0.2 };   /* como a inclinação do tronco na patada se divide pela coluna */
+var JPW = { Spine_1: 0.2, Spine_2: 0.2, Spine_2001: 0.2, Spine_3: 0.2, Spine_4: 0.1, Head: 0.1 };   /* como a inclinação do corpo no pulo se divide pela coluna */   /* mvK: 0 parado … 1 andando (suave) · gaitG: 0 passo (4 tempos) … 1 trote/corrida (diagonais juntas) */
+var WALKPH = [Math.PI / 2, Math.PI * 1.5, 0, Math.PI];   /* ordem das patas no passo do gato (4 tempos): traseira E → dianteira E → traseira D → dianteira D · índices = LEG: FE, FD, TE, TD */
+var WYAW = { Spine_1: 0.04, Spine_2: 0.03, Spine_2001: 0, Spine_3: -0.04, Spine_4: -0.05, Head: -0.03 };   /* a coluna ondula de lado a cada passada e a cabeça compensa (fica estável) */
 var SLEEP_SINK = 0.213;   /* quanto o corpo desce (unidades do catGroup) para ficar deitado no chão */
 /* a: balanço da perna (+ = para frente) · b: dobra (+ = pé para trás) · sk: 0 em pé … 1 deitado */
 function legPose(bn, l, a, b, sk) {
@@ -8033,33 +8109,89 @@ var TAILP = [['Tail_Base', 0, 0.25, 0.6], ['Tail_Mid', -0.8, 0.3, 0.3], ['Tail_M
 var TAILJ = [0.3, 0.22, 0.18, 0.12];   /* rabo levantado no pulo (por osso, em rad): sobe um pouco para não encostar nas pernas traseiras */
 function tailPose(bn, t, wag, sk, jk) {
   jk = jk || 0;
-  for (var i = 0; i < TAILP.length; i++) { var o = TAILP[i], y = Math.sin(t * wag + o[1]) * o[2] * (1 - sk) * (1 - 0.6 * jk); cpose(bn, o[0], o[3] * sk + TAILJ[i] * jk * (1 - sk), y, -0.6 * y); }
+  for (var i = 0; i < TAILP.length; i++) { var o = TAILP[i], y = Math.sin(t * wag + o[1]) * o[2] * (1 - sk) * (1 - 0.6 * jk) * (1 + tailFlick * 1.5); cpose(bn, o[0], o[3] * sk + TAILJ[i] * jk * (1 - sk), y, -0.6 * y); }
 }
 var EATP = [['Spine_1', 0.1], ['Spine_2', 0.15], ['Spine_2001', 0.25], ['Spine_3', 0.3], ['Spine_4', 0.4], ['Head', 0.4]];   /* quanto cada parte da coluna/cabeça desce ao comer */
 function animateModel(t, dt, moving) {
   var amp = 0.5 * Math.min(1, spd / 3), lift = Math.min(1, spd / 3), k = Math.min(1, dt * 14), sk = 0;   /* modelo novo: sem pose de dormir */
+  mvK += ((moving ? Math.min(1, spd / 3) : 0) - mvK) * Math.min(1, dt * 8);
+  gaitG += ((spd > 4 ? 1 : 0) - gaitG) * Math.min(1, dt * 4);
+  var sy = Math.sin(phase) * mvK;
+  /* pulo: subindo estica o corpo (patas da frente à frente, traseiras empurrando), no topo encolhe as patas, descendo prepara o pouso; ao pousar o corpo amortece */
+  /* etapas do pulo, medidas pela velocidade vertical em relação ao impulso daquele pulo (n: +1 saindo do chão … 0 no topo … −1 caindo):
+     impulso (n alto): corpo e patas esticados, traseiras empurrando · subida (n cai de 0,6 a 0,2): vai encolhendo · topo (n ≈ 0): patas recolhidas ·
+     descida (n < −0,15): patas da frente e de trás se preparam para o pouso · pouso: amortece rápido (0,07 s) e recupera devagar (0,2 s) */
+  if (!cat.grounded) {
+    if (airT === 0) jvMax = 3;
+    jvMax = Math.max(jvMax, cat.vy); airT += dt; jpVy = cat.vy;
+  } else {
+    if (airT > 0.12) { landT = 0.3; landA = Math.max(0.35, Math.min(1, -jpVy / 7)); }
+    airT = 0;
+  }
+  var nJ = cat.grounded ? 0 : Math.max(-1, Math.min(1, cat.vy / jvMax));
+  var jx = cat.grounded ? 0 : (nJ > 0 ? Math.max(0, Math.min(1, (nJ - 0.2) / 0.4)) : 0);   /* esticado */
+  var tLand = 9, gG = typeof G === 'number' ? G : 18;   /* tLand: tempo (s) até tocar o chão, pela altura acima do apoio e a velocidade de queda */
+  if (!cat.grounded && cat.vy < 0) { var hAb = Math.max(0, cat.y - catSupport); tLand = (cat.vy + Math.sqrt(cat.vy * cat.vy + 2 * gG * hAb)) / gG; }
+  var jf = cat.grounded ? 0 : (cat.vy < 0 ? Math.max(0, Math.min(1, (LAND_T0 - tLand) / (LAND_T0 - LAND_T1))) : 0);   /* preparando o pouso: só começa perto do chão (as patas ficam recolhidas durante o resto da queda) */
+  var jt = cat.grounded ? 0 : Math.max(0, 1 - jx - jf);   /* encolhido (topo do pulo) */
+  jpush = cat.grounded ? 0 : (nJ > 0 ? Math.max(0, 1 - airT / 0.1) : 0);   /* primeiros 0,1 s: traseiras terminando o impulso */
+  var sq = 0;
+  if (landT > 0) {
+    landT = Math.max(0, landT - dt);
+    var lx = 1 - landT / 0.3, le = lx < 0.22 ? lx / 0.22 : 1 - (lx - 0.22) / 0.78;
+    sq = landA * le * le * (3 - 2 * le);
+  }
+  var swA = 0, swB = 0, swL = 0;
+  if (swatT > 0) { var swo = swatPose(Math.min(1, 1 - swatT / SWAT_DUR)); swA = swo.a; swB = swo.b; swL = swo.l; }
   LEG.forEach(function (l, i) {
     var ta = 0, tb = 0;
-    if (!cat.grounded) { ta = l.front ? 0.7 : -0.6; tb = l.front ? 0.2 : 0.5; }
-    else if (moving) { var ph = phase + l.ph; ta = Math.sin(ph) * amp; tb = Math.max(0, Math.cos(ph)) * 0.7 * lift; }
-    l.a += (ta - l.a) * k; l.b += (tb - l.b) * k;
+    if (!cat.grounded) {
+      var jo = jx + jt;   /* no ar as pernas ficam abertas e esticadas (sem recolher no topo); só mudam perto do chão (jf) */
+      if (l.front) { ta = 0.95 * jx + 0.7 * jt + 0.6 * jf; tb = 0.2 * jx + 0.4 * jt + 0.15 * jf; }   /* patas da frente: esticam à frente na subida e ficam relaxadas, com o cotovelo levemente dobrado, no topo e na descida */
+      else { ta = -0.8 * jo - 0.3 * jf - 0.2 * jpush; tb = 0.05 * jo + 0.4 * jf; }
+    }
+    else if (moving) {
+      var ph = phase + WALKPH[i] + (l.front ? gaitG * Math.PI / 2 : 0), sn = Math.sin(ph), cs = Math.cos(ph);
+      ta = (sn + 0.15 * Math.sin(2 * ph)) * amp;   /* para trás devagar (apoio), para frente mais rápido (balanço) */
+      tb = Math.pow(Math.max(0, cs), 0.85) * (0.6 + 0.2 * gaitG) * lift;   /* levanta o pé só na fase de balanço */
+    }
+    if (sq > 0) { tb += 0.45 * sq; ta += (l.front ? -0.15 : 0.1) * sq; }   /* pouso: joelhos dobram */
+    var kk = cat.grounded ? k : Math.min(1, dt * 28);
+    l.a += (ta - l.a) * kk; l.b += (tb - l.b) * kk;
     var a = l.a, b = l.b;
-    if (i === 1 && swatT > 0) { var sw = Math.sin(Math.PI * Math.min(1, 1 - swatT / 0.32)); a += 1.3 * sw; b += 0.5 * sw; }
+    if (i === 1 && swatT > 0) { a += swA; b += swB; }
     legPose(bones, l, a, b, sk);   /* dormindo: deitado, com as patas recolhidas */
   });
-  catModel.position.y = (moving ? Math.abs(Math.sin(phase)) * 0.04 : Math.sin(t * 2) * 0.004) * (1 - sleepK) - SLEEP_SINK * sk;
-  catModel.scale.set(2, 2 * (1 + Math.sin(t * 1.6) * 0.02 * sk), 2);   /* respirando */
-  catModel.rotation.z = moving ? Math.sin(phase) * 0.03 : 0;
+  catModel.position.y = (Math.abs(Math.sin(phase)) * (0.02 + 0.02 * gaitG) * mvK + Math.sin(t * 2) * 0.004 * (1 - mvK)) * (1 - sleepK) - SLEEP_SINK * sk - 0.04 * sq;
+  var br = Math.sin(t * 1.9) * 0.01 * (1 - mvK);   /* respiração em repouso */
+  catModel.scale.set(2 * (1 - 0.02 * jx + 0.03 * sq), 2 * (1 + 0.03 * jx - 0.05 * sq + br + Math.sin(t * 1.6) * 0.02 * sk), 2 * (1 - 0.02 * jx + 0.03 * sq));
+  catModel.rotation.z = Math.sin(phase) * 0.03 * mvK + Math.sin(t * 0.6) * 0.01 * (1 - mvK);   /* parado: o peso passa de um lado para o outro devagar */
   tailJ += ((cat.grounded ? 0 : 1) - tailJ) * Math.min(1, dt * 10);   /* suaviza a subida/descida do rabo */
-  tailPose(bones, t, moving ? 2.6 : 1.6, sk, tailJ);
+  tfIn -= dt; if (tfIn < 0) { tfIn = 3 + Math.random() * 6; if (mvK < 0.1 && cat.grounded) tailFlick = 1; }
+  tailFlick *= Math.exp(-dt * 2.2);
+  tailPose(bones, t, moving ? 2.6 : 1.3, sk, tailJ);
   var ep = eatT > 0 ? 1 - eatT / EAT_DUR : 1, ek = eatT > 0 ? Math.max(0, Math.min(1, ep / 0.2, (1 - ep) / 0.2)) : 0;   /* ek: 0→1→0 durante a refeição */
+  var idleW = (1 - mvK) * (1 - Math.min(1, ek * 4)) * (cat.grounded ? 1 : 0) * (1 - sleepK);
+  lookT -= dt;
+  if (lookT < 0) { lookT = 1.8 + Math.random() * 3.5; if (Math.random() < 0.35) { lookY = 0; lookP = 0; } else { lookY = (Math.random() - 0.5) * 1.0; lookP = (Math.random() - 0.4) * 0.25; } }
+  var lkW = (1 - Math.min(1, ek * 4)) * (1 - sleepK), tg = findLookTarget(dt);   /* com objeto por perto a cabeça sempre vira para o mais próximo, parado ou andando; sem objeto, olha ao redor */
+  var tgY = tg ? tg.y * lkW : lookY * idleW, tgP = tg ? tg.p * lkW : lookP * idleW, ks = Math.min(1, dt * (tg ? 6 : 2.2));
+  lookCY += (tgY - lookCY) * ks; lookCP += (tgP - lookCP) * ks;
+  eIn -= dt; if (eIn < 0) { eT = 0.26; eIn = 2.5 + Math.random() * 4.5; eSide = Math.random() < 0.4 ? 0 : (Math.random() < 0.5 ? 1 : 2); }   /* 0 = as duas · 1 = esquerda · 2 = direita */
+  var tw = 0;
+  if (eT > 0) { eT -= dt; tw = Math.sin(Math.PI * (1 - Math.max(0, eT) / 0.26)) * EAR_TW; }
+  cpose(bones, 'Ear_L', 0, 0, (eSide !== 2 ? tw : 0)); cpose(bones, 'Ear_R', 0, 0, (eSide !== 1 ? -tw : 0));
   var sw0 = 0, i;
   for (i = 0; i < EATP.length; i++) {
     var ex = EATP[i][1] * ek;
     if (EATP[i][0] === 'Spine_4') ex += Math.sin(t * 1.3) * 0.03;
-    if (EATP[i][0] === 'Spine_1') ex += moving ? Math.sin(phase * 2) * 0.02 : 0;
-    cpose(bones, EATP[i][0], ex, 0, 0);
-    if (i < 3) sw0 += EATP[i][1] * ek;
+    if (EATP[i][0] === 'Spine_1') ex += Math.sin(phase * 2) * 0.02 * mvK;
+    if (EATP[i][0] === 'Head') ex += Math.sin(phase * 2 + 0.8) * 0.03 * mvK;   /* leve balanço da cabeça a cada passo */
+    var nm = EATP[i][0];
+    if (nm === 'Spine_2' || nm === 'Spine_2001') ex += Math.sin(t * 1.9) * 0.012 * (1 - mvK);   /* peito sobe e desce */
+    ex += (JPW[nm] || 0) * (-0.22 * jx + 0.18 * jf + 0.2 * sq) + (LOOKW[nm] || 0) * lookCP + (SWL[nm] || 0) * swL;   /* inclina no pulo/pouso · olha para cima/baixo · corpo acompanha a patada */
+    cpose(bones, nm, ex, (WYAW[nm] || 0) * sy + (LOOKW[nm] || 0) * lookCY * LOOK_YAW_K, 0);
+    if (i < 3) sw0 += EATP[i][1] * ek + (SWL[nm] || 0) * swL + (JPW[nm] || 0) * (-0.22 * jx + 0.18 * jf + 0.2 * sq) * 0.7;   /* as patas da frente não acompanham toda a inclinação da coluna (no pulo/pouso também) */
   }
   cpose(bones, 'Front_Leg_Shoulder_L', -sw0, 0, 0); cpose(bones, 'Front_Leg_Shoulder_R', -sw0, 0, 0);   /* as patas da frente não acompanham a coluna que desce */
   mouthOpen += ((held ? 1 : 0) - mouthOpen) * Math.min(1, dt * 14);
@@ -9152,7 +9284,7 @@ function animateModel(t, dt, moving) {
     var jumpKey = (keys.Space || touchJump || gp.jump) && eatT <= 0;
     var onT = support === TRAMP.top && Math.hypot(cat.x - TRAMP.x, cat.z - TRAMP.z) < TRAMP.r;   /* em cima do pula-pula */
     if (cat.grounded && jumpKey) { cat.vy = onT ? TRAMP.jump : JUMP; cat.grounded = false; if (onT) trampBounce(TRAMP.jump * 0.8, true); }
-    cat.vy -= G * dt;
+    cat.vy -= G * dt; catSupport = support;
     var yPrev = cat.y;
     cat.y += cat.vy * dt;
     for (var ui = 0; ui < colliders.length; ui++) {   /* pulando por baixo de uma mesa: bate a cabeça no tampo em vez de atravessar */
@@ -9200,11 +9332,14 @@ function animateModel(t, dt, moving) {
   /* o objeto na boca acompanha a cabeça: depois da animação deste quadro, mede onde o osso da boca está e reposiciona o objeto */
   function followMouth() {
     var p = held;
-    if (!p) { mouthD.set(0, 0, 0); return; }
+    if (!p) { mouthD.set(0, 0, 0); headYawD = 0; mouthLive = false; return; }
     if (!mouthRest || !bones.Mouth) return;
     catGroup.updateMatrixWorld(true);
     bones.Mouth.getWorldPosition(_mv); _mv2.copy(mouthRest); catGroup.localToWorld(_mv2);
     mouthD.copy(_mv).sub(_mv2);
+    var hyn = headYawNow();
+    if (hyn !== null) { var dy = hyn - headRestYaw; headYawD = Math.atan2(Math.sin(dy), Math.cos(dy)); }
+    mouthLive = true;
     carryPos(p); p.g.position.set(p.x, p.y, p.z);
   }
   function animateCat(t, dt) {
@@ -9233,9 +9368,9 @@ function animateModel(t, dt, moving) {
     var slk = Math.min(1, sleepK * 1.2);
     legs.forEach(function (l) { l.hip.rotation.z = (l.hip.position.x < 0 ? -1 : 1) * 1.1 * slk; });   /* patas abertas ao dormir */
     if (swatT > 0) {
-      var sw = Math.sin(Math.PI * Math.min(1, 1 - swatT / 0.32)), L1 = legs[1];
+      var swq = swatPose(Math.min(1, 1 - swatT / SWAT_DUR)), sw = swq.a / 1.6, swc = Math.max(0, sw), L1 = legs[1];
       L1.hip.rotation.x = -1.35 * sw;
-      L1.knee.rotation.x = L1.restL * (1 - sw) + 0.1 * sw;
+      L1.knee.rotation.x = L1.restL * (1 - swc) + 0.1 * swc;
     }
     inner.position.y = (moving ? Math.abs(Math.sin(phase)) * 0.03 : Math.sin(t * 2) * 0.004) - 0.17 * slk;
     inner.rotation.z = moving ? Math.sin(phase) * 0.03 : 0;
@@ -9683,13 +9818,13 @@ function animateModel(t, dt, moving) {
     for (i = 0; i < u.mlegs.length; i++) {
       l = u.mlegs[i];
       var ta = 0, tb = 0;
-      if (mv) { var ph = u.ph + l.ph; ta = Math.sin(ph) * amp; tb = Math.max(0, Math.cos(ph)) * 0.7 * lift; }
+      if (mv) { var ph = u.ph + WALKPH[i]; ta = (Math.sin(ph) + 0.15 * Math.sin(2 * ph)) * amp; tb = Math.pow(Math.max(0, Math.cos(ph)), 0.85) * 0.6 * lift; }
       l.a += (ta - l.a) * k; l.b += (tb - l.b) * k;
       var swA = 0, swB = 0;
-      if (i === 1 && r.swT > 0) { var sw = Math.sin(Math.PI * Math.min(1, 1 - r.swT / 0.32)); swA = 1.3 * sw; swB = 0.5 * sw; }   /* patada: a pata da frente (a mesma do jogador local) */
+      if (i === 1 && r.swT > 0) { var swr = swatPose(Math.min(1, 1 - r.swT / SWAT_DUR)); swA = swr.a; swB = swr.b; }   /* patada: a pata da frente (a mesma do jogador local) */
       legPose(bn, l, l.a + swA, l.b + swB, sk);
     }
-    m.position.y = (mv ? Math.abs(Math.sin(u.ph)) * 0.04 : Math.sin(t * 2) * 0.004) * (1 - slK) - SLEEP_SINK * sk;
+    m.position.y = (Math.abs(Math.sin(u.ph)) * 0.025 * u.mv + Math.sin(t * 2) * 0.004 * (1 - u.mv)) * (1 - slK) - SLEEP_SINK * sk;
     m.scale.set(2, 2 * (1 + Math.sin(t * 1.6) * 0.02 * sk), 2);
     m.rotation.z = mv ? Math.sin(u.ph) * 0.03 : 0;
     var wag = mv ? 2.6 : 1.6, tw = t + u.ph;
@@ -9697,10 +9832,15 @@ function animateModel(t, dt, moving) {
     u.air = Math.abs(vyR) > 0.6 ? 0.25 : Math.max(0, (u.air || 0) - dt);   /* no ar = subindo/descendo (com folga p/ o topo do pulo) */
     u.tj = (u.tj || 0) + ((u.air > 0 ? 1 : 0) - (u.tj || 0)) * Math.min(1, dt * 10);
     tailPose(bn, tw, wag, sk, u.tj);
-    cpose(bn, 'Spine_4', Math.sin(tw * 1.3) * 0.03, 0, 0);
+    var rsy = Math.sin(u.ph) * u.mv;
+    var lkk = Math.min(1, dt * 8);   /* suaviza entre as presenças (a cada ~90 ms): mesma divisão pescoço/cabeça e mesmo limite do gato local */
+    u.lkY = (u.lkY || 0) + ((r.lkY || 0) - (u.lkY || 0)) * lkk; u.lkP = (u.lkP || 0) + ((r.lkP || 0) - (u.lkP || 0)) * lkk;
+    var rlY = u.lkY * LOOK_YAW_K;
+    cpose(bn, 'Spine_2', 0, WYAW.Spine_2 * rsy, 0); cpose(bn, 'Spine_3', LOOKW.Spine_3 * u.lkP, WYAW.Spine_3 * rsy + LOOKW.Spine_3 * rlY, 0); cpose(bn, 'Head', Math.sin(u.ph * 2 + 0.8) * 0.03 * u.mv + LOOKW.Head * u.lkP, WYAW.Head * rsy + LOOKW.Head * rlY, 0);
+    cpose(bn, 'Spine_4', Math.sin(tw * 1.3) * 0.03 + LOOKW.Spine_4 * u.lkP, WYAW.Spine_4 * rsy + LOOKW.Spine_4 * rlY, 0);
     u.mo = (u.mo || 0) + (((r.cT && performance.now() - r.cT < 1500) ? 1 : 0) - (u.mo || 0)) * k;
     cpose(bn, 'Chin', 0.55 * u.mo, 0, 0);   /* boca aberta enquanto carrega um objeto */
-    cpose(bn, 'Spine_1', mv ? Math.sin(u.ph * 2) * 0.02 : 0, 0, 0);
+    cpose(bn, 'Spine_1', mv ? Math.sin(u.ph * 2) * 0.02 : 0, WYAW.Spine_1 * rsy, 0);
   }
   function mpName(peer) { var pn = peer.presence && peer.presence.n; if (typeof pn === 'string' && pn.trim()) return pn.trim().slice(0, 16); return 'Kitten ' + (parseInt(peer.peer.slice(0, 4), 36) % 90 + 10); }
   /* sons de multiplayer: entrar = tres notinhas subindo (alegre), sair = tres descendo (suave). Mesmo volume dos outros sons do jogo. */
@@ -9741,9 +9881,10 @@ function animateModel(t, dt, moving) {
         }).catch(function () {});
       }
       r.x = fin(pr.x); r.y = fin(pr.y); r.z = fin(pr.z); r.r = fin(pr.r); r.m = pr.m ? 1 : 0; r.sl = pr.sl ? 1 : 0; r.tg = pr.tg | 0; r.ho = pr.ho ? 1 : 0;
+      r.lkY = Math.max(-1.2, Math.min(1.2, +pr.ly || 0)); r.lkP = Math.max(-0.6, Math.min(0.6, +pr.lp || 0));   /* olhar do outro gato (yaw/pitch da cabeça, já suavizado por ele) */
       var swn = pr.sw | 0;
       if (r.swn !== undefined && swn !== r.swn) {
-        r.swT = 0.32;
+        r.swT = SWAT_DUR;
         if (mp.synced && !isMuted(p.peer, r.nm)) {   /* som da patada do outro jogador: volume pela distancia, pan e abafado por parede (igual ao miau) */
           var sdx = r.x - cat.x, sdz = r.z - cat.z, sd = Math.hypot(sdx, sdz), sv = Math.max(0, 1 - sd / 24);
           if (sv > 0.02) { try { swatSnd(sv * sv, sd > 0.5 ? Math.max(-1, Math.min(1, (sdx * Math.cos(yaw) - sdz * Math.sin(yaw)) / sd)) : 0, sd > 0.5 && wallBetween(cat.x, cat.z, r.x, r.z)); } catch (e) {} }
@@ -9769,7 +9910,7 @@ function animateModel(t, dt, moving) {
   /* uma linha de dados de um objeto: [índice, x, y, z, vx, vy, vz, bandeiras, a, b]
      bandeiras: 1 no ar · 2 quebrado · 4 tombando · 8 já tombou · 16 NA BOCA de quem enviou (a = para onde o brinquedo aponta) */
   function mpRow(p, i) {
-    var td = p.carried ? [cat.rot + (p.d.cyaw || 0), 0] : (p.tdir || [0, 0]);
+    var td = p.carried ? [cat.rot + headYawD + (p.d.cyaw || 0), 0] : (p.tdir || [0, 0]);
     return [i, r3(p.x), r3(p.y), r3(p.z), r3(p.vx), r3(p.vy), r3(p.vz),
       (p.air ? 1 : 0) | (p.broken ? 2 : 0) | (p.tipping ? 4 : 0) | (p.d.tip && p.counted && !p.tipping ? 8 : 0) | (p.carried ? 16 : 0), r3(td[0]), r3(td[1])];
   }
@@ -10115,7 +10256,7 @@ function animateModel(t, dt, moving) {
       else {
         r.root.userData.s.position.y = (r.m ? Math.abs(Math.sin(now / 95)) * 0.03 : 0) - 0.18 * r.slK;
         r.root.userData.legs.forEach(function (lg) { lg.m.position.x = lg.x + lg.k * 0.26 * r.slK; lg.m.position.y = 0.14 + 0.14 * r.slK; lg.m.rotation.z = lg.k * 1.3 * r.slK; });   /* patas abertas */
-        var fl = r.root.userData.legs[2], swk = r.swT > 0 ? Math.sin(Math.PI * Math.min(1, 1 - r.swT / 0.32)) : 0;   /* gato simples (sem o modelo 3D): levanta a pata da frente */
+        var fl = r.root.userData.legs[2], swk = r.swT > 0 ? Math.sin(Math.PI * Math.min(1, 1 - r.swT / SWAT_DUR)) : 0;   /* gato simples (sem o modelo 3D): levanta a pata da frente */
         if (fl) { fl.m.rotation.x = -1.1 * swk; fl.m.position.y += 0.06 * swk; }
       }
     }
@@ -10124,7 +10265,7 @@ function animateModel(t, dt, moving) {
     if (!mp.room) return;
     if (now - mp.lastP > 90) {
       mp.lastP = now;
-      mp.room.presence({ x: r3(cat.x), y: r3(cat.y), z: r3(cat.z), r: r3(cat.rot), m: spd > 0.3 && cat.grounded ? 1 : 0, sl: sleeping ? 1 : 0, sw: swatSeq, tg: tagG.st, c: mp.col, n: mp.nick, nf: frSet.follow ? 0 : 1, ho: frSet.online ? 0 : 1 }).catch(function () {});
+      mp.room.presence({ x: r3(cat.x), y: r3(cat.y), z: r3(cat.z), r: r3(cat.rot), m: spd > 0.3 && cat.grounded ? 1 : 0, sl: sleeping ? 1 : 0, sw: swatSeq, ly: r3(lookCY), lp: r3(lookCP), tg: tagG.st, c: mp.col, n: mp.nick, nf: frSet.follow ? 0 : 1, ho: frSet.online ? 0 : 1 }).catch(function () {});
     }
     if (now - (mp.lastD || 0) > 70) {
       mp.lastD = now;
